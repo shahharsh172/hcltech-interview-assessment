@@ -10,7 +10,6 @@ import com.warehouse.api.beans.Warehouse;
 import com.warehouse.api.beans.WarehouseSearchResult;
 import jakarta.enterprise.context.RequestScoped;
 import jakarta.inject.Inject;
-import jakarta.transaction.Transactional;
 import jakarta.validation.constraints.NotNull;
 import jakarta.ws.rs.WebApplicationException;
 import java.util.List;
@@ -30,7 +29,6 @@ public class WarehouseResourceImpl implements WarehouseResource {
   }
 
   @Override
-  @Transactional
   public Warehouse createANewWarehouseUnit(@NotNull Warehouse data) {
     // Convert API model to domain model
     var domainWarehouse = new com.fulfilment.application.monolith.warehouses.domain.models.Warehouse();
@@ -63,7 +61,6 @@ public class WarehouseResourceImpl implements WarehouseResource {
   }
 
   @Override
-  @Transactional
   public void archiveAWarehouseUnitByID(String id) {
     // Find warehouse by business unit code
     var domainWarehouse = warehouseRepository.findByBusinessUnitCode(id);
@@ -81,7 +78,6 @@ public class WarehouseResourceImpl implements WarehouseResource {
   }
 
   @Override
-  @Transactional
   public Warehouse replaceTheCurrentActiveWarehouse(
       String businessUnitCode, @NotNull Warehouse data) {
     // Convert API model to domain model
@@ -132,6 +128,9 @@ public class WarehouseResourceImpl implements WarehouseResource {
   private Warehouse toWarehouseResponse(
       com.fulfilment.application.monolith.warehouses.domain.models.Warehouse warehouse) {
     var response = new Warehouse();
+    if (warehouse.id != null) {
+      response.setId(warehouse.id.toString());
+    }
     response.setBusinessUnitCode(warehouse.businessUnitCode);
     response.setLocation(warehouse.location);
     response.setCapacity(warehouse.capacity);

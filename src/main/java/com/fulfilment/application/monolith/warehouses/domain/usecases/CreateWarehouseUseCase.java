@@ -6,6 +6,7 @@ import com.fulfilment.application.monolith.warehouses.domain.ports.CreateWarehou
 import com.fulfilment.application.monolith.warehouses.domain.ports.LocationResolver;
 import com.fulfilment.application.monolith.warehouses.domain.ports.WarehouseStore;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.transaction.Transactional;
 
 @ApplicationScoped
 public class CreateWarehouseUseCase implements CreateWarehouseOperation {
@@ -19,6 +20,7 @@ public class CreateWarehouseUseCase implements CreateWarehouseOperation {
   }
 
   @Override
+  @Transactional
   public void create(Warehouse warehouse) {
     // Validation 1: Business unit code must be unique
     Warehouse existing = warehouseStore.findByBusinessUnitCode(warehouse.businessUnitCode);
@@ -47,6 +49,22 @@ public class CreateWarehouseUseCase implements CreateWarehouseOperation {
       throw new IllegalArgumentException(
           "Warehouse stock (" + warehouse.stock + 
           ") exceeds warehouse capacity (" + warehouse.capacity + ")");
+    }
+
+    // Lock a durable row for this location before checking aggregate allocation. This makes the
+    // check-and-create sequence safe across threads and application instances.
+    var usage = warehouseStore.getActiveUsageForUpdate(warehouse.location, null);
+    if (usage.activeWarehouseCount() >= location.maxNumberOfWarehouses()) {
+      throw new IllegalArgumentException(
+          "Location '" + warehouse.location + "' already has its maximum of "
+              + location.maxNumberOfWarehouses() + " active warehouses");
+    }
+
+    long projectedCapacity = usage.totalCapacity() + warehouse.capacity;
+    if (projectedCapacity > location.maxCapacity()) {
+      throw new IllegalArgumentException(
+          "Total warehouse capacity (" + projectedCapacity + ") exceeds location max capacity ("
+              + location.maxCapacity() + ")");
     }
 
     // Set creation timestamp

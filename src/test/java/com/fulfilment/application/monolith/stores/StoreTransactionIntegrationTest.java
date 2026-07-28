@@ -22,7 +22,7 @@ public class StoreTransactionIntegrationTest {
   LegacyStoreManagerGateway legacyGateway;
 
   @Test
-  public void testLegacySystemNotNotifiedOnFailedStoreCreation() throws InterruptedException {
+  public void testLegacySystemNotNotifiedOnFailedStoreCreation() {
     Mockito.reset(legacyGateway);
 
     String uniqueName = "IntegrationTest_" + System.currentTimeMillis();
@@ -34,9 +34,6 @@ public class StoreTransactionIntegrationTest {
         .when().post("/store")
         .then()
         .statusCode(201);
-
-    // Allow time for event processing
-    Thread.sleep(1000);
 
     // Legacy system should be notified for the successful creation
     verify(legacyGateway, times(1)).createStoreOnLegacySystem(any(Store.class));
@@ -51,9 +48,6 @@ public class StoreTransactionIntegrationTest {
         .when().post("/store")
         .then()
         .statusCode(500);
-
-    // Allow time for any async event processing
-    Thread.sleep(1000);
 
     // Legacy system should NOT be notified for a failed transaction
     verify(legacyGateway, never()).createStoreOnLegacySystem(any(Store.class));

@@ -6,6 +6,8 @@ import com.fulfilment.application.monolith.warehouses.domain.ports.LocationResol
 import com.fulfilment.application.monolith.warehouses.domain.ports.ReplaceWarehouseOperation;
 import com.fulfilment.application.monolith.warehouses.domain.ports.WarehouseStore;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.transaction.Transactional;
+import java.time.LocalDateTime;
 
 @ApplicationScoped
 public class ReplaceWarehouseUseCase implements ReplaceWarehouseOperation {
@@ -19,6 +21,7 @@ public class ReplaceWarehouseUseCase implements ReplaceWarehouseOperation {
   }
 
   @Override
+  @Transactional
   public void replace(Warehouse newWarehouse) {
     // Validation 1: Warehouse must exist
     Warehouse existing = warehouseStore.findByBusinessUnitCode(newWarehouse.businessUnitCode);
@@ -55,12 +58,32 @@ public class ReplaceWarehouseUseCase implements ReplaceWarehouseOperation {
           ") exceeds warehouse capacity (" + newWarehouse.capacity + ")");
     }
 
-    // Update warehouse fields (preserve createdAt, businessUnitCode, archivedAt)
-    existing.location = newWarehouse.location;
-    existing.capacity = newWarehouse.capacity;
-    existing.stock = newWarehouse.stock;
+    // Exclude the unit being replaced so a same-location replacement does not double-count it.
+    // The repository locks the location allocation until this transaction commits.
+    var usage =
+        warehouseStore.getActiveUsageForUpdate(
+            newWarehouse.location, existing.businessUnitCode);
+    if (usage.activeWarehouseCount() + 1 > location.maxNumberOfWarehouses()) {
+      throw new IllegalArgumentException(
+          "Location '" + newWarehouse.location + "' already has its maximum of "
+              + location.maxNumberOfWarehouses() + " active warehouses");
+    }
 
-    // Update the warehouse
+    long projectedCapacity = usage.totalCapacity() + newWarehouse.capacity;
+    if (projectedCapacity > location.maxCapacity()) {
+      throw new IllegalArgumentException(
+          "Total warehouse capacity (" + projectedCapacity + ") exceeds location max capacity ("
+              + location.maxCapacity() + ")");
+    }
+
+    // Replacement is historical, not an in-place mutation: archive the current row first so its
+    // active-only unique key is released, then create a fresh active row with the same BU code.
+    existing.archivedAt = LocalDateTime.now();
     warehouseStore.update(existing);
+
+    newWarehouse.businessUnitCode = existing.businessUnitCode;
+    newWarehouse.createdAt = LocalDateTime.now();
+    newWarehouse.archivedAt = null;
+    warehouseStore.create(newWarehouse);
   }
 }

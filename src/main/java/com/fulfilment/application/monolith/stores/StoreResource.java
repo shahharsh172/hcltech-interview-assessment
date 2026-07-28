@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.quarkus.panache.common.Sort;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
 import jakarta.ws.rs.Consumes;
@@ -28,11 +27,7 @@ import org.jboss.logging.Logger;
 @Consumes("application/json")
 public class StoreResource {
 
-  @Inject LegacyStoreManagerGateway legacyStoreManagerGateway;
-  
-  @Inject Event<StoreCreatedEvent> storeCreatedEvent;
-  
-  @Inject Event<StoreUpdatedEvent> storeUpdatedEvent;
+  @Inject StoreOutboxService outboxService;
 
   private static final Logger LOGGER = Logger.getLogger(StoreResource.class.getName());
 
@@ -59,7 +54,7 @@ public class StoreResource {
     }
 
     store.persist();
-    storeCreatedEvent.fire(new StoreCreatedEvent(store));
+    outboxService.enqueue(store, StoreEventType.CREATED);
 
     return Response.ok(store).status(201).build();
   }
@@ -81,7 +76,7 @@ public class StoreResource {
     entity.name = updatedStore.name;
     entity.quantityProductsInStock = updatedStore.quantityProductsInStock;
 
-    storeUpdatedEvent.fire(new StoreUpdatedEvent(entity));
+    outboxService.enqueue(entity, StoreEventType.UPDATED);
 
     return entity;
   }
@@ -89,9 +84,9 @@ public class StoreResource {
   @PATCH
   @Path("{id}")
   @Transactional
-  public Store patch(Long id, Store updatedStore) {
-    if (updatedStore.name == null) {
-      throw new WebApplicationException("Store Name was not set on request.", 422);
+  public Store patch(Long id, ObjectNode patch) {
+    if (patch == null) {
+      throw new WebApplicationException("Store patch body was not provided.", 422);
     }
 
     Store entity = Store.findById(id);
@@ -100,15 +95,34 @@ public class StoreResource {
       throw new WebApplicationException("Store with id of " + id + " does not exist.", 404);
     }
 
-    if (entity.name != null) {
-      entity.name = updatedStore.name;
+    boolean changed = false;
+    if (patch.has("name")) {
+      if (patch.get("name").isNull() || patch.get("name").asText().isBlank()) {
+        throw new WebApplicationException("Store Name cannot be null or blank.", 422);
+      }
+      entity.name = patch.get("name").asText();
+      changed = true;
     }
 
-    if (entity.quantityProductsInStock != 0) {
-      entity.quantityProductsInStock = updatedStore.quantityProductsInStock;
+    if (patch.has("quantityProductsInStock")) {
+      if (patch.get("quantityProductsInStock").isNull()
+          || !patch.get("quantityProductsInStock").isIntegralNumber()
+          || !patch.get("quantityProductsInStock").canConvertToInt()) {
+        throw new WebApplicationException("Store quantity must be an integer.", 422);
+      }
+      int quantity = patch.get("quantityProductsInStock").asInt();
+      if (quantity < 0) {
+        throw new WebApplicationException("Store quantity cannot be negative.", 422);
+      }
+      entity.quantityProductsInStock = quantity;
+      changed = true;
     }
 
-    storeUpdatedEvent.fire(new StoreUpdatedEvent(entity));
+    if (!changed) {
+      throw new WebApplicationException("No supported store fields were provided.", 422);
+    }
+
+    outboxService.enqueue(entity, StoreEventType.UPDATED);
 
     return entity;
   }
@@ -121,6 +135,7 @@ public class StoreResource {
     if (entity == null) {
       throw new WebApplicationException("Store with id of " + id + " does not exist.", 404);
     }
+    outboxService.enqueue(entity, StoreEventType.DELETED);
     entity.delete();
     return Response.status(204).build();
   }

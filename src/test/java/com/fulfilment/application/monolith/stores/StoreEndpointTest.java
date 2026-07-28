@@ -139,12 +139,53 @@ public class StoreEndpointTest {
   }
 
   @Test
-  public void testPatchWithoutNameIsRejected() {
+  public void testPatchQuantityOnlyAcceptsZero() {
     int id = create(nextName(), 4);
 
     given()
         .contentType("application/json")
-        .body("{\"quantityProductsInStock\":9}")
+        .body("{\"quantityProductsInStock\":0}")
+        .when()
+        .patch(PATH + "/" + id)
+        .then()
+        .statusCode(200)
+        .body("quantityProductsInStock", equalTo(0));
+  }
+
+  @Test
+  public void testPatchNameOnlyPreservesQuantity() {
+    int id = create(nextName(), 4);
+    String patchedName = nextName();
+
+    given()
+        .contentType("application/json")
+        .body("{\"name\":\"" + patchedName + "\"}")
+        .when()
+        .patch(PATH + "/" + id)
+        .then()
+        .statusCode(200)
+        .body("name", equalTo(patchedName))
+        .body("quantityProductsInStock", equalTo(4));
+  }
+
+  @Test
+  public void testPatchNullQuantityIsRejected() {
+    int id = create(nextName(), 4);
+    given()
+        .contentType("application/json")
+        .body("{\"quantityProductsInStock\":null}")
+        .when()
+        .patch(PATH + "/" + id)
+        .then()
+        .statusCode(422);
+  }
+
+  @Test
+  public void testPatchFractionalQuantityIsRejected() {
+    int id = create(nextName(), 4);
+    given()
+        .contentType("application/json")
+        .body("{\"quantityProductsInStock\":1.5}")
         .when()
         .patch(PATH + "/" + id)
         .then()

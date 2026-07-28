@@ -6,7 +6,11 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
+import jakarta.persistence.EntityManager;
+import jakarta.transaction.Transactional;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -21,6 +25,14 @@ public class WarehouseEndpointTest {
 
   private static final String PATH = "/warehouse";
   private static final AtomicInteger SEQUENCE = new AtomicInteger();
+
+  @Inject EntityManager entityManager;
+
+  @BeforeEach
+  @Transactional
+  void cleanWarehouses() {
+    entityManager.createQuery("DELETE FROM DbWarehouse").executeUpdate();
+  }
 
   private String nextCode() {
     return "EP." + System.nanoTime() + "." + SEQUENCE.incrementAndGet();
@@ -39,7 +51,7 @@ public class WarehouseEndpointTest {
         .when()
         .post(PATH)
         .then()
-        .statusCode(200)
+        .statusCode(201)
         .body("businessUnitCode", equalTo(code))
         .body("location", equalTo(location))
         .body("capacity", equalTo(capacity))
@@ -63,7 +75,7 @@ public class WarehouseEndpointTest {
         .when()
         .post(PATH)
         .then()
-        .statusCode(200)
+        .statusCode(201)
         .body("stock", equalTo(0));
   }
 

@@ -1,12 +1,13 @@
 package com.fulfilment.application.monolith.warehouses.adapters;
 
-import com.fulfilment.application.monolith.location.LocationGateway;
 import com.fulfilment.application.monolith.warehouses.adapters.database.WarehouseRepository;
 import com.fulfilment.application.monolith.warehouses.domain.models.Warehouse;
-import com.fulfilment.application.monolith.warehouses.domain.usecases.CreateWarehouseUseCase;
+import com.fulfilment.application.monolith.warehouses.domain.ports.CreateWarehouseOperation;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
+import jakarta.persistence.EntityManager;
 import jakarta.transaction.Transactional;
+import jakarta.transaction.Transactional.TxType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -35,15 +36,14 @@ public class WarehouseConcurrencyIT {
   @Inject
   WarehouseRepository warehouseRepository;
 
-  @Inject
-  LocationGateway locationResolver;
+  @Inject CreateWarehouseOperation createWarehouseOperation;
 
-  private CreateWarehouseUseCase createWarehouseUseCase;
+  @Inject EntityManager entityManager;
 
   @BeforeEach
   @Transactional
   public void setup() {
-    createWarehouseUseCase = new CreateWarehouseUseCase(warehouseRepository, locationResolver);
+    entityManager.createQuery("DELETE FROM DbWarehouse").executeUpdate();
   }
 
   /**
@@ -52,7 +52,8 @@ public class WarehouseConcurrencyIT {
    */
   @Test
   public void testConcurrentWarehouseCreationWithUniqueCodesSucceeds() throws InterruptedException {
-    int threadCount = 10;
+    // AMSTERDAM-001 permits five active warehouses with aggregate capacity up to 100.
+    int threadCount = 5;
     ExecutorService executor = Executors.newFixedThreadPool(threadCount);
     CountDownLatch latch = new CountDownLatch(threadCount);
     
@@ -65,10 +66,10 @@ public class WarehouseConcurrencyIT {
           Warehouse warehouse = new Warehouse();
           warehouse.businessUnitCode = "CONCURRENT-" + index;
           warehouse.location = "AMSTERDAM-001";
-          warehouse.capacity = 50;
+          warehouse.capacity = 10;
           warehouse.stock = 10;
           
-          createWarehouseUseCase.create(warehouse);
+          createWarehouseOperation.create(warehouse);
           return true;
         } catch (Exception e) {
           return false;
@@ -79,7 +80,7 @@ public class WarehouseConcurrencyIT {
       futures.add(future);
     }
     
-    latch.await(10, TimeUnit.SECONDS);
+    assertTrue(latch.await(10, TimeUnit.SECONDS), "Concurrent creates timed out");
     executor.shutdown();
     
     // All should succeed since codes are unique
@@ -118,7 +119,7 @@ public class WarehouseConcurrencyIT {
           warehouse.capacity = 30;
           warehouse.stock = 5;
           
-          createWarehouseUseCase.create(warehouse);
+          createWarehouseOperation.create(warehouse);
           successCount.incrementAndGet();
         } catch (Exception e) {
           // Expected: duplicate key or already exists error
@@ -129,7 +130,7 @@ public class WarehouseConcurrencyIT {
       });
     }
     
-    latch.await(10, TimeUnit.SECONDS);
+    assertTrue(latch.await(10, TimeUnit.SECONDS), "Duplicate creates timed out");
     executor.shutdown();
     
     // Only one should succeed
@@ -137,11 +138,47 @@ public class WarehouseConcurrencyIT {
     assertEquals(threadCount - 1, failureCount.get(), "Other attempts should fail");
   }
 
+  @Test
+  public void testConcurrentCreatesCannotExceedLocationLimit() throws InterruptedException {
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    CountDownLatch start = new CountDownLatch(1);
+    CountDownLatch finish = new CountDownLatch(2);
+    AtomicInteger successes = new AtomicInteger();
+    AtomicInteger failures = new AtomicInteger();
+
+    for (int index = 0; index < 2; index++) {
+      final int code = index;
+      executor.submit(
+          () -> {
+            try {
+              start.await();
+              Warehouse warehouse = new Warehouse();
+              warehouse.businessUnitCode = "LOCATION-LIMIT-" + code;
+              warehouse.location = "TILBURG-001";
+              warehouse.capacity = 20;
+              warehouse.stock = 0;
+              createWarehouseOperation.create(warehouse);
+              successes.incrementAndGet();
+            } catch (Exception expectedConflict) {
+              failures.incrementAndGet();
+            } finally {
+              finish.countDown();
+            }
+          });
+    }
+
+    start.countDown();
+    assertTrue(finish.await(10, TimeUnit.SECONDS), "Location-limit creates timed out");
+    executor.shutdown();
+
+    assertEquals(1, successes.get());
+    assertEquals(1, failures.get());
+  }
+
   /**
    * Test concurrent reads don't block each other (read scalability).
    */
   @Test
-  @Transactional
   public void testConcurrentReadsAreNonBlocking() throws InterruptedException {
     // Create a warehouse first
     Warehouse warehouse = new Warehouse();
@@ -149,7 +186,7 @@ public class WarehouseConcurrencyIT {
     warehouse.location = "AMSTERDAM-001";
     warehouse.capacity = 100;
     warehouse.stock = 50;
-    createWarehouseUseCase.create(warehouse);
+    createWarehouseOperation.create(warehouse);
     
     int readThreadCount = 20;
     ExecutorService executor = Executors.newFixedThreadPool(readThreadCount);
@@ -160,7 +197,7 @@ public class WarehouseConcurrencyIT {
     for (int i = 0; i < readThreadCount; i++) {
       executor.submit(() -> {
         try {
-          Warehouse found = warehouseRepository.findByBusinessUnitCode("READ-TEST-001");
+          Warehouse found = readInNewTransaction("READ-TEST-001");
           if (found != null) {
             successfulReads.incrementAndGet();
           }
@@ -170,10 +207,15 @@ public class WarehouseConcurrencyIT {
       });
     }
     
-    latch.await(10, TimeUnit.SECONDS);
+    assertTrue(latch.await(10, TimeUnit.SECONDS), "Concurrent reads timed out");
     executor.shutdown();
     
     // All reads should succeed
     assertEquals(readThreadCount, successfulReads.get(), "All concurrent reads should succeed");
+  }
+
+  @Transactional(TxType.REQUIRES_NEW)
+  Warehouse readInNewTransaction(String businessUnitCode) {
+    return warehouseRepository.findByBusinessUnitCode(businessUnitCode);
   }
 }

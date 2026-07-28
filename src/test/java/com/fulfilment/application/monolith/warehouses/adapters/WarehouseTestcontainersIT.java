@@ -67,6 +67,7 @@ public class WarehouseTestcontainersIT {
     // Try to create second with same code directly via DB
     DbWarehouse dbWarehouse = new DbWarehouse();
     dbWarehouse.businessUnitCode = "DB-UNIQUE-001";  // Duplicate!
+    dbWarehouse.activeBusinessUnitCode = "DB-UNIQUE-001";
     dbWarehouse.location = "ZWOLLE-001";
     dbWarehouse.capacity = 30;
     dbWarehouse.stock = 5;
@@ -90,7 +91,7 @@ public class WarehouseTestcontainersIT {
       Warehouse warehouse = new Warehouse();
       warehouse.businessUnitCode = "QUERY-TEST-" + i;
       warehouse.location = "AMSTERDAM-001";
-      warehouse.capacity = 20 + (i * 10);
+      warehouse.capacity = 10 + (i * 5);
       warehouse.stock = 5 + i;
       
       createWarehouseUseCase.create(warehouse);
@@ -170,9 +171,9 @@ public class WarehouseTestcontainersIT {
   @Transactional
   public void testComplexQueryByLocationAndCapacity() {
     // Create warehouses with different capacities
-    createWarehouse("COMPLEX-1", "AMSTERDAM-001", 30);
-    createWarehouse("COMPLEX-2", "AMSTERDAM-001", 50);
-    createWarehouse("COMPLEX-3", "AMSTERDAM-001", 70);
+    createWarehouse("COMPLEX-1", "AMSTERDAM-001", 20);
+    createWarehouse("COMPLEX-2", "AMSTERDAM-001", 30);
+    createWarehouse("COMPLEX-3", "AMSTERDAM-001", 50);
     createWarehouse("COMPLEX-4", "ZWOLLE-001", 40);
     
     // Query using JPQL
@@ -180,8 +181,8 @@ public class WarehouseTestcontainersIT {
         "SELECT w FROM DbWarehouse w WHERE w.location = :location AND w.capacity BETWEEN :min AND :max",
         DbWarehouse.class)
         .setParameter("location", "AMSTERDAM-001")
-        .setParameter("min", 40)
-        .setParameter("max", 70)
+        .setParameter("min", 30)
+        .setParameter("max", 50)
         .getResultList();
     
     // Should find COMPLEX-2 and COMPLEX-3

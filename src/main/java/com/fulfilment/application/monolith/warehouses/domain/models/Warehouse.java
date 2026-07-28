@@ -4,6 +4,11 @@ import java.time.LocalDateTime;
 
 public class Warehouse {
 
+  public Long id;
+
+  /** Concurrency token populated by the persistence adapter. */
+  public Long version;
+
   // unique identifier
   public String businessUnitCode;
 

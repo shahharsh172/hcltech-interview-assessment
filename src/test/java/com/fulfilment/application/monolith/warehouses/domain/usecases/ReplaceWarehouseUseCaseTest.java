@@ -78,6 +78,10 @@ public class ReplaceWarehouseUseCaseTest {
     assertEquals("ZWOLLE-001", updated.location);
     assertEquals(30, updated.capacity);
     assertEquals(15, updated.stock);
+    assertEquals(
+        2,
+        warehouseRepository.count("businessUnitCode", "REPLACE-TEST-001"),
+        "Replacement must preserve the archived row as history");
   }
 
   /**
@@ -177,7 +181,7 @@ public class ReplaceWarehouseUseCaseTest {
     executor.submit(() -> {
       try {
         startLatch.await(); // Synchronize start
-        replaceWarehouseInNewTransaction(businessUnitCode, "ZWOLLE-001", 50, 25);
+        replaceWarehouseInNewTransaction(businessUnitCode, "AMSTERDAM-002", 50, 25);
         thread1Success.set(true);
       } catch (Exception e) {
         exceptionCaught.set(true);
@@ -191,7 +195,7 @@ public class ReplaceWarehouseUseCaseTest {
     executor.submit(() -> {
       try {
         startLatch.await(); // Synchronize start
-        replaceWarehouseInNewTransaction(businessUnitCode, "TILBURG-001", 60, 30);
+        replaceWarehouseInNewTransaction(businessUnitCode, "EINDHOVEN-001", 60, 30);
         thread2Success.set(true);
       } catch (Exception e) {
         exceptionCaught.set(true);
@@ -218,11 +222,11 @@ public class ReplaceWarehouseUseCaseTest {
 
     // If no exception was caught, verify that the final state matches one thread completely
     if (!exceptionCaught.get()) {
-      boolean matchesThread1 = "ZWOLLE-001".equals(finalWarehouse.location) &&
+      boolean matchesThread1 = "AMSTERDAM-002".equals(finalWarehouse.location) &&
                                finalWarehouse.capacity == 50 &&
                                finalWarehouse.stock == 25;
 
-      boolean matchesThread2 = "TILBURG-001".equals(finalWarehouse.location) &&
+      boolean matchesThread2 = "EINDHOVEN-001".equals(finalWarehouse.location) &&
                                finalWarehouse.capacity == 60 &&
                                finalWarehouse.stock == 30;
 

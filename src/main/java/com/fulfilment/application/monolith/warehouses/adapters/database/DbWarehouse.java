@@ -20,8 +20,15 @@ public class DbWarehouse {
   @Version
   public Long version;
 
-  @Column(unique = true, nullable = false)
+  @Column(nullable = false)
   public String businessUnitCode;
+
+  /**
+   * Unique only while the warehouse is active. Archived history stores {@code null}, allowing a
+   * replacement row to reuse the business unit code without allowing two active rows.
+   */
+  @Column(unique = true)
+  public String activeBusinessUnitCode;
 
   public String location;
 
@@ -37,6 +44,8 @@ public class DbWarehouse {
 
   public Warehouse toWarehouse() {
     var warehouse = new Warehouse();
+    warehouse.id = this.id;
+    warehouse.version = this.version;
     warehouse.businessUnitCode = this.businessUnitCode;
     warehouse.location = this.location;
     warehouse.capacity = this.capacity;
