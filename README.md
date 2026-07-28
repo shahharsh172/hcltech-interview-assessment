@@ -1,5 +1,7 @@
 # Java Hackathon Assignment - 6 Hour Edition
 
+[![CI](https://github.com/shahharsh172/hcltech-interview-assessment/actions/workflows/ci.yml/badge.svg)](https://github.com/shahharsh172/hcltech-interview-assessment/actions/workflows/ci.yml)
+
 This is a **hackathon-style code assignment** designed to be completed in approximately **6 hours**. It covers API design, persistence, testing patterns, and transaction management in a real-world Quarkus application.
 
 ## Quick Start
