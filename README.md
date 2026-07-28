@@ -11,8 +11,8 @@ This is a **hackathon-style code assignment** designed to be completed in approx
 # 2. Access Swagger UI
 open http://localhost:8080/q/swagger-ui
 
-# 3. Run tests
-./mvnw test
+# 3. Run the complete JVM test and coverage lifecycle
+./mvnw clean verify
 
 # 4. Compile and package
 ./mvnw package
@@ -29,7 +29,7 @@ Read [BRIEFING.md](BRIEFING.md) for domain context, then [CODE_ASSIGNMENT.md](CO
 This codebase follows **Hexagonal Architecture** (Ports & Adapters) with:
 
 - Domain use cases isolated from REST and database concerns
-- CDI events for post-commit integration calls
+- A transactional outbox for reliable post-commit legacy integration
 - OpenAPI-generated REST layer for the Warehouse API
 - Hand-coded REST endpoints for Stores and Products
 
@@ -42,14 +42,16 @@ This codebase follows **Hexagonal Architecture** (Ports & Adapters) with:
 - **PostgreSQL** (via Docker or Quarkus Dev Services)
 - **JUnit 5** + **Testcontainers** + **Mockito**
 - **OpenAPI** (code generation for Warehouse API)
+- **Hibernate ORM/Panache** with optimistic and pessimistic locking
+- **JaCoCo** with an enforced 80% instruction-coverage floor
 
 ---
 
 ## Running the Code
 
 ```bash
-# Compile and run tests
-./mvnw clean test
+# Compile and run unit, integration, concurrency, and coverage checks
+./mvnw clean verify
 
 # Run specific test class
 ./mvnw test -Dtest=ArchiveWarehouseUseCaseTest
@@ -86,6 +88,36 @@ java -jar ./target/quarkus-app/quarkus-run.jar
 ```
 
 Navigate to <http://localhost:8080/index.html>
+
+## Implemented Production-Readiness Behavior
+
+- Warehouse create and replacement enforce both the maximum number of active warehouses
+  and aggregate capacity at each location. Per-location database locks make the
+  check-and-write sequence safe across threads and application instances.
+- Warehouse replacement is historical: the current row is archived and a new active row
+  is created with the same business-unit code. Archived rows do not consume location
+  allocation and are excluded from search.
+- `POST /warehouse` follows the OpenAPI contract and returns `201 Created` with the
+  generated warehouse ID.
+- Store create, update, and delete write a durable outbox entry in the same transaction as
+  the local change. Delivery runs after commit; failed legacy calls are persisted and
+  retried with backoff by the recovery poller.
+- Store PATCH uses field-presence semantics, so quantity `0` and single-field updates work
+  without overwriting omitted fields.
+
+## Database Profiles
+
+- **dev/test:** destructive `drop-and-create` schema generation and `import.sql` fixtures.
+- **production:** schema validation only, SQL logging disabled, and no demo data import.
+
+Production deployment must provision the warehouse history/version columns, the seeded
+`warehouse_location_lock` table, and the `store_outbox` table before startup. The
+application deliberately does not mutate a production schema automatically.
+
+## Verification Baseline
+
+The current `./mvnw clean verify` run executes 90 Surefire tests and 11 Failsafe tests
+(101 total). The JaCoCo instruction coverage is 90.69%, above the enforced 80% floor.
 
 ---
 

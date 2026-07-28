@@ -13,19 +13,22 @@ Business rules enforced in the domain layer:
 
 | Rule | Enforced in |
 | --- | --- |
-| `businessUnitCode` must be unique | `CreateWarehouseUseCase` + DB unique constraint |
+| Only one active row may use a `businessUnitCode`; archived history is retained | Use cases + active-only DB unique key |
 | Location must resolve via `LocationResolver` | Create / Replace use cases |
 | `capacity` must not exceed the location's `maxCapacity` | Create / Replace use cases |
 | `stock` must not exceed `capacity` | Create / Replace use cases |
+| Active warehouse count must not exceed the location limit | Create / Replace + location allocation lock |
+| Sum of active warehouse capacities must not exceed location capacity | Create / Replace + location allocation lock |
 | Archived warehouses cannot be replaced | `ReplaceWarehouseUseCase` |
 | Archiving stamps `archivedAt` and is idempotent-safe | `ArchiveWarehouseUseCase` |
-| Replace preserves `businessUnitCode`, `createdAt`, `archivedAt` | `ReplaceWarehouseUseCase` |
+| Replace archives the current row and creates a new active history row | `ReplaceWarehouseUseCase` |
 | Search never returns archived warehouses | `WarehouseRepository.search` |
 
 ### Store
 A retail store synchronised with an external legacy system. The legacy system is a
-side effect outside the database transaction, so it must only be told about changes that
-were actually committed.
+side effect outside the database transaction. Create, update, and delete therefore write
+an outbox entry atomically with the Store change. Delivery begins after commit, and failed
+calls remain durable for periodic retry with backoff.
 
 ## 2. Architecture
 
@@ -34,14 +37,15 @@ Hexagonal / ports-and-adapters, per bounded context:
 ```
 warehouses/
   domain/
-    models/     Warehouse, Location, WarehouseSearchQuery, WarehousePage
+    models/     Warehouse, Location, LocationCapacityUsage,
+                WarehouseSearchQuery, WarehousePage
     ports/      CreateWarehouseOperation, ReplaceWarehouseOperation,
                 ArchiveWarehouseOperation, SearchWarehouseOperation,
                 WarehouseStore, LocationResolver
     usecases/   Create/Replace/Archive/SearchWarehouseUseCase
   adapters/
     restapi/    WarehouseResourceImpl  (drives the domain, inbound adapter)
-    database/   DbWarehouse, WarehouseRepository  (implements WarehouseStore)
+    database/   DbWarehouse, DbLocationLock, WarehouseRepository
 ```
 
 Key conventions:
@@ -53,8 +57,9 @@ Key conventions:
 - The REST layer is contract-first: `src/main/resources/openapi/warehouse-openapi.yaml`
   is compiled by `quarkus-openapi-generator-server` into `com.warehouse.api` interfaces
   and beans, which `WarehouseResourceImpl` implements.
-- Transaction boundaries live in the adapters (`@Transactional` on REST methods), not in
-  the domain, so use cases stay unit-testable with plain mocks.
+- Transaction boundaries are declared on application use cases so REST requests and
+  background/concurrent callers receive the same atomic behavior. Domain models and ports
+  remain persistence-framework independent.
 
 ## 3. Applied changes
 
@@ -70,19 +75,31 @@ Fix:
   transaction and conflicts surface as `OptimisticLockException` at the right place
   instead of at an arbitrary later commit point.
 
-### Task 2b — Legacy system notified for uncommitted work
-Problem: `StoreResource` called `LegacyStoreManagerGateway` inline (and asynchronously),
-so the legacy system was updated even when the local transaction later rolled back —
-leaving the two systems permanently inconsistent.
+### Task 2b — Durable legacy synchronization
+Problem: direct or volatile asynchronous delivery can notify the legacy system for rolled
+back work, or permanently lose a committed change when the process crashes or the gateway
+is unavailable.
 
 Fix:
-- `StoreResource` now fires `StoreCreatedEvent` / `StoreUpdatedEvent` CDI events instead
-  of calling the gateway.
-- `StoreEventObserver` observes them with
-  `@Observes(during = TransactionPhase.AFTER_SUCCESS)`, so the gateway is invoked only
-  after a successful commit.
-- Gateway failures are logged, not rethrown: the local transaction is already committed
-  and rolling it back is no longer possible.
+- Store create, update, and delete persist `StoreOutboxEntry` in the local transaction.
+- An `AFTER_SUCCESS` signal triggers low-latency delivery only after commit.
+- `StoreOutboxProcessor` records completion or persists attempts, error details, and the
+  next retry time. Delivery is at-least-once and uses pessimistic locking to avoid two
+  application instances processing the same event concurrently.
+- `StoreOutboxRecovery` periodically polls due entries, providing recovery after process
+  restart or gateway failure.
+
+### Location aggregate invariants
+`CreateWarehouseUseCase` and `ReplaceWarehouseUseCase` lock a durable row in
+`warehouse_location_lock`, then calculate active count and total capacity in the same
+transaction. Archived rows are excluded. This serializes allocation decisions per
+location without globally serializing unrelated locations.
+
+### Historical replacement and active uniqueness
+Replacement archives the managed current entity (releasing `activeBusinessUnitCode`) and
+inserts a new row with the same public business-unit code. `@Version` detects stale writers,
+while the nullable unique active key prevents two concurrent active versions at the DB
+boundary. History remains queryable by repository methods.
 
 ### Task 3 — Discussion questions
 Answered in `QUESTIONS.md` (contract-first vs code-first API specification, and the
@@ -108,9 +125,9 @@ readiness includes the Agroal datasource check. Covered by `HealthCheckTest`.
 
 ## 5. Test suite
 
-`./mvnw verify` runs 80 tests, all green, and enforces the coverage threshold.
-Domain logic is covered by plain JUnit + Mockito unit tests; adapters are covered by
-`@QuarkusTest` integration tests against Dev Services.
+`./mvnw clean verify` runs 101 tests: 90 in Surefire and 11 `*IT` tests in Failsafe.
+The suite covers domain validation, HTTP contracts, transaction rollback, replacement
+history, outbox failure persistence, optimistic locking, and concurrent allocation.
 
 ### Coverage
 - `quarkus-jacoco` (test scope) collects the data — required because Quarkus transforms
@@ -119,27 +136,24 @@ Domain logic is covered by plain JUnit + Mockito unit tests; adapters are covere
   `target/jacoco-quarkus.exec` and fails the build below
   `${jacoco.minimum.coverage}` (0.80) instruction coverage. Classes generated from the
   OpenAPI contract (`com/warehouse/api/**`) are excluded.
-- Current instruction coverage of hand-written code: ~93%.
+- Current instruction coverage of hand-written code: 90.69%.
 - HTML report: `target/jacoco-report/index.html`.
 
-### Note on the create-warehouse status code
-The contract documents `201` for `POST /warehouse`, but the generated interface returns
-the bean directly, so the adapter answers `200`. Left as-is to avoid changing behaviour
-outside the assignment scope; `WarehouseEndpointTest` asserts the current `200`.
+### REST contract details
+The generated create method returns a bean, which defaults to HTTP 200 in Quarkus. A
+narrow response filter applies the OpenAPI-declared `201 Created` status only to successful
+`POST /warehouse` responses. Endpoint tests assert both the status and generated ID.
 
-### Known issue: `WarehouseConcurrencyIT`
-This pre-existing class is named `*IT`, so it is not picked up by Surefire's default
-includes and does not run during `./mvnw test`. When forced with
-`-Dtest=WarehouseConcurrencyIT` all three tests fail, because the tests themselves have
-no transactional context in their worker threads:
+### Integration lifecycle and concurrency
+Failsafe is bound to `integration-test` and `verify`, so `*IT` classes run in the normal
+JVM build. Worker threads call CDI-managed use cases, giving each operation a real
+transaction. Fixture writes commit before workers are released, and assertions read from
+fresh committed transactions. Concurrent tests cover duplicate codes, optimistic
+replacement conflicts, non-blocking reads, and per-location allocation limits.
 
-- the use case is built with `new`, so no CDI interceptor supplies a transaction, and
-  `Panache.persist` / queries executed on pool threads have no active transaction;
-- `testConcurrentReadsAreNonBlocking` is annotated `@Transactional` and writes the row in
-  the test thread, then reads it from other threads *before* that transaction commits, so
-  the row is not visible to them by definition.
+## 6. Runtime profiles
 
-Making these pass would require either changing the tests or moving transaction
-management into the repository with `REQUIRES_NEW`, which would break
-`WarehouseTestcontainersIT.testTransactionRollbackDoesNotPersist`. Left untouched
-pending a decision.
+- `%dev` and `%test` use `drop-and-create` plus `import.sql` fixtures.
+- `%prod` uses Hibernate schema validation, disables SQL logging, and disables imports.
+- Production provisioning must migrate `warehouse` history/version fields, create and
+  seed `warehouse_location_lock`, and create/index `store_outbox` before application start.

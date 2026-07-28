@@ -98,13 +98,15 @@ Priorities, highest value first
    For this system these are not "nice to have", they are the highest-risk area, and the
    two real bugs in the codebase were both here:
    - a lost update, because WarehouseRepository.update() bypassed the JPA @Version check;
-   - the legacy system being notified for changes that never committed, because the store
-     events were fired with fireAsync/@ObservesAsync instead of being bound to
-     TransactionPhase.AFTER_SUCCESS.
+   - external synchronization crossing the transaction boundary: a volatile async event
+     can either observe rolled-back work or lose committed work after a crash. The current
+     implementation uses a transactional outbox, an AFTER_SUCCESS wake-up signal, and a
+     persisted retry/recovery processor.
    Neither is reachable by a pure unit test. They need a real persistence context and a
    real transaction boundary, so they justify the cost of a @QuarkusTest. I would keep a
    small, deliberately chosen set of these: interleaved read-modify-write on the same row,
-   and "rollback must not reach the external system".
+   concurrent location allocation, "rollback must not reach the external system", and
+   "failed delivery remains pending for retry".
 
 3. Parameterized tests for validation matrices.
    Capacity vs location maximum, stock vs capacity, invalid/blank location, duplicate
@@ -118,9 +120,10 @@ Priorities, highest value first
    that are already covered at level 1. Their job is to prove the wiring: routing,
    serialization, exception mapping, transaction demarcation on the resource method.
 
-5. Testcontainers / real-PostgreSQL tests for the narrow set of things H2 cannot tell you:
-   dialect-specific SQL, real unique-constraint and isolation behaviour, migrations.
-   Valuable but slow, so they belong in CI rather than in the inner development loop.
+5. Real-PostgreSQL tests for the narrow set of things H2 cannot tell you: dialect-specific
+   SQL, production unique-constraint semantics, isolation behaviour and migrations. The
+   current JVM suite uses H2 for deterministic speed; a containerized PostgreSQL lane is
+   the next CI layer rather than something to disguise with an IT class name.
 
 Deliberate trade-offs
 
@@ -134,9 +137,10 @@ Deliberate trade-offs
 Keeping coverage effective over time
 
 - Coverage as a floor, not a target. JaCoCo with a minimum threshold that fails the build
-  is useful to stop erosion; chasing a higher number invites tests written for the metric.
-  I would enforce it per-package and exclude generated sources, so the threshold reflects
-  hand-written code.
+   is useful to stop erosion; chasing a higher number invites tests written for the metric.
+   The current build enforces a bundle-level 80% instruction floor and excludes generated
+   OpenAPI sources; per-package thresholds could be introduced if one area begins hiding
+   behind stronger coverage elsewhere.
 - Every production bug gets a failing test first, then the fix. That is how the suite
   learns the failure modes that actually occur in this system, rather than the ones that
   are easy to imagine.
