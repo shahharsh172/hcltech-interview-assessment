@@ -123,6 +123,10 @@ testing strategy for this codebase).
 `quarkus-smallrye-health` exposes `/q/health`, `/q/health/live` and `/q/health/ready`;
 readiness includes the Agroal datasource check. Covered by `HealthCheckTest`.
 
+Legacy-system reachability is not part of readiness. The service can safely accept Store
+changes while that dependency is unavailable because committed synchronization work is
+retained in `store_outbox` for retry.
+
 ## 5. Test suite
 
 `./mvnw clean verify` runs 101 tests: 90 in Surefire and 11 `*IT` tests in Failsafe.
@@ -157,3 +161,14 @@ replacement conflicts, non-blocking reads, and per-location allocation limits.
 - `%prod` uses Hibernate schema validation, disables SQL logging, and disables imports.
 - Production provisioning must migrate `warehouse` history/version fields, create and
   seed `warehouse_location_lock`, and create/index `store_outbox` before application start.
+
+## 7. CI/CD boundary
+
+`.github/workflows/ci.yml` runs the complete Java 17 `clean verify` lifecycle on pushes to
+`main`, pull requests, and manual dispatch. It retains Surefire, Failsafe, and JaCoCo
+reports and publishes the packaged `target/quarkus-app` directory after successful runs.
+
+The workflow stops at a deployable artifact. A deployment job requires an explicitly
+chosen environment, artifact registry, credential federation mechanism, and approval or
+rollback policy; none are present in this assignment, so fabricating a deployment would
+be less production-safe than documenting the boundary.

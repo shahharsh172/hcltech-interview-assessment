@@ -119,6 +119,33 @@ application deliberately does not mutate a production schema automatically.
 The current `./mvnw clean verify` run executes 90 Surefire tests and 11 Failsafe tests
 (101 total). The JaCoCo instruction coverage is 90.69%, above the enforced 80% floor.
 
+## Health Checks
+
+SmallRye Health exposes:
+
+- `/q/health` — aggregate application health
+- `/q/health/live` — process liveness
+- `/q/health/ready` — readiness, including the datasource connection check
+
+`HealthCheckTest` verifies all three endpoints and confirms that database readiness is
+reported. Legacy-system availability is intentionally not a readiness dependency: failed
+delivery is retained in the transactional outbox and retried without taking this service
+out of rotation.
+
+## CI/CD
+
+`.github/workflows/ci.yml` runs for pushes to `main`, pull requests, and manual dispatches.
+It uses Java 17 and executes `./mvnw --batch-mode clean verify`, so Surefire tests,
+Failsafe ITs, packaging, and the JaCoCo gate must all pass. Test/coverage reports are
+uploaded even after failure, and successful runs publish the deployable `quarkus-app`
+directory as a versioned workflow artifact.
+
+This provides continuous integration and a deployment-ready artifact. Automated delivery
+to an environment is intentionally not configured because the repository defines no cloud
+account, cluster, registry, approval policy, or deployment target. Those details should be
+added as a separate protected deployment job rather than embedded as guessed credentials
+or infrastructure assumptions.
+
 ---
 
 **Good luck and have fun!** This is about demonstrating your understanding of production-grade patterns, not just writing code under pressure.
