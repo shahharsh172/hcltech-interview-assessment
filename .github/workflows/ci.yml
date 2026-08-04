@@ -33,16 +33,73 @@ jobs:
       - name: Run unit, integration, and coverage checks
         run: ./mvnw --batch-mode clean verify
 
-      - name: Upload verification reports
+      - name: Summarize test and coverage results
+        if: ${{ always() }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import glob
+          import os
+          import xml.etree.ElementTree as ET
+
+          def count_tests(directory):
+              tests = failures = errors = skipped = 0
+              for path in glob.glob(os.path.join(directory, "TEST-*.xml")):
+                  suite = ET.parse(path).getroot()
+                  tests += int(suite.get("tests", 0))
+                  failures += int(suite.get("failures", 0))
+                  errors += int(suite.get("errors", 0))
+                  skipped += int(suite.get("skipped", 0))
+              return tests, failures, errors, skipped
+
+          unit = count_tests("target/surefire-reports")
+          integration = count_tests("target/failsafe-reports")
+
+          print("## Test results\n")
+          print("| Suite | Tests | Failures | Errors | Skipped |")
+          print("| --- | --- | --- | --- | --- |")
+          print("| Unit (Surefire) | %d | %d | %d | %d |" % unit)
+          print("| Integration (Failsafe) | %d | %d | %d | %d |" % integration)
+          print("| **Total** | **%d** | **%d** | **%d** | **%d** |"
+                % tuple(a + b for a, b in zip(unit, integration)))
+
+          print("\n## Coverage (JaCoCo)\n")
+          report = "target/jacoco-report/jacoco.xml"
+          if not os.path.exists(report):
+              print("No coverage report was produced.")
+          else:
+              root = ET.parse(report).getroot()
+              print("| Counter | Covered | Missed | Coverage |")
+              print("| --- | --- | --- | --- |")
+              for counter in root.findall("counter"):
+                  covered = int(counter.get("covered", 0))
+                  missed = int(counter.get("missed", 0))
+                  total = covered + missed
+                  ratio = "%.2f%%" % (100.0 * covered / total) if total else "n/a"
+                  print("| %s | %d | %d | %s |"
+                        % (counter.get("type").title(), covered, missed, ratio))
+              print("\nMinimum enforced instruction coverage: 80%.")
+              print("\nThe full HTML report is available as the "
+                    "`jacoco-coverage-report` artifact.")
+          PY
+
+      - name: Upload coverage report
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: verification-reports-${{ github.run_attempt }}
+          name: jacoco-coverage-report-${{ github.run_attempt }}
+          path: target/jacoco-report/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload test reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-${{ github.run_attempt }}
           path: |
             target/surefire-reports/
             target/failsafe-reports/
-            target/jacoco-report/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
 
       - name: Upload deployable JVM package
