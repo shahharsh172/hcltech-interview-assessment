@@ -148,6 +148,3 @@ account, cluster, registry, approval policy, or deployment target. Those details
 added as a separate protected deployment job rather than embedded as guessed credentials
 or infrastructure assumptions.
 
----
-
-**Good luck and have fun!** This is about demonstrating your understanding of production-grade patterns, not just writing code under pressure.
